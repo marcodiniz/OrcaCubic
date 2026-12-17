@@ -1,11 +1,15 @@
 #ifndef slic3r_GUI_Utils_hpp_
 #define slic3r_GUI_Utils_hpp_
 
+#ifdef __WXOSX__
+#include "slic3r/Utils/MacDarkMode.hpp"
+#endif
 #include <deque>
 #include <cstddef>
 #include <cmath>
 #include <boost/optional/optional.hpp>
 #include <memory>
+#include <optional>
 #include <string>
 #include <ostream>
 #include <functional>
@@ -43,6 +47,7 @@
 
 
 class wxCheckBox;
+class wxTextCtrl;
 class wxTopLevelWindow;
 class wxRect;
 
@@ -315,6 +320,21 @@ public:
 
         return wxDialog::EndModal(retCode);
     }
+
+#ifdef __WXOSX__
+    // Re-activating the app via Cmd+Tab orders the main frame front and buries the dialog;
+    // AppKit keeps a child window above its parent. wx detaches it in Show(false) and on destroy.
+    // ShowModal() goes through Show() too.
+    bool Show(bool show = true) override
+    {
+        if (!wxDialog::Show(show))
+            return false;
+        if (show)
+            if (wxWindow* top = wxGetTopLevelParent(GetParent()))
+                keep_window_above(GetHandle(), top->GetHandle(), true);
+        return true;
+    }
+#endif
 };
 
 
@@ -492,8 +512,13 @@ int get_dpi_for_window(const wxWindow *window);
 #ifdef __WXOSX__
 void dataview_remove_insets(wxDataViewCtrl* dv);
 void staticbox_remove_margin(wxStaticBox* sb);
+// Sets macOS text rewriting on a multiline control: substitution, spell checking and autocorrect
+// off everywhere, and smart insert/delete off only in a code field.
+void textctrl_set_substitutions(wxTextCtrl* ctrl, bool is_code);
 // Clip a top-level window (and its webview) to a rounded rect with a native layer.
 void set_window_corner_radius(wxWindow* win, int radius);
+// Returns an opaque sRGB color, or std::nullopt on cancel, on the GUI thread.
+void sample_screen_color(std::function<void(std::optional<ColorRGBA>)> done);
 #endif
 
 #ifdef __WXGTK__

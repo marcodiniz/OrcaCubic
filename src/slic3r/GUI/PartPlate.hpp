@@ -13,17 +13,21 @@
 #include "libslic3r/Color.hpp"
 #include "libslic3r/GCode/ThumbnailData.hpp"
 #include "libslic3r/PrintBase.hpp"
+#include "libslic3r/CustomGCode.hpp"
 #include <map>
 #include <cstddef>
 #include <cereal/access.hpp>
 #include <cereal/specialize.hpp>
 #include <vector>
 #include <set>
+#include <map>
 #include <array>
+#include <string>
 #include <functional>
 #include <optional>
 #include <thread>
 #include <mutex>
+#include <memory>
 #include <wx/types.h>
 
 #include "libslic3r/ObjectID.hpp"
@@ -94,6 +98,13 @@ class PartPlateList;
 
 using GCodeResult = GCodeProcessorResult;
 
+// What estimate_wipe_tower_polygon did to a saved tower position that no longer fits the plate.
+struct WipeTowerRelocation
+{
+    bool moved            = false; // re-placed, not just snapped onto the bound it was dropped past
+    bool overlaps_objects = false; // no spot on the plate was clear of the objects, so it sits on one
+};
+
 class PartPlate : public ObjectBase
 {
 public:
@@ -152,6 +163,14 @@ private:
     PickingModel m_triangles;
     GLModel m_exclude_triangles;
     GLModel m_wrapping_detection_triangles;
+    GLModel m_exclusion_volume_floor_triangles;
+    GLModel m_exclusion_volume_border_triangles;
+    std::vector<std::pair<std::unique_ptr<GLModel>, ColorRGBA>> m_extruder_exclusion_volume_borders;
+    GLModel m_active_exclusion_volume_prisms;
+    GLModel m_exclusion_volume_intersection_triangles;
+    std::string m_exclusion_volume_preview_cache_key;
+    bool m_exclusion_volume_preview_dirty { true };
+    bool m_exclusion_volume_intersections_cleared { false };
     GLModel m_logo_triangles;
     GLModel m_gridlines;
     GLModel m_gridlines_bolder;
@@ -200,6 +219,9 @@ private:
     wxCoord m_name_texture_width;
     wxCoord m_name_texture_height;
 
+    // Copies m_name to the Print; invalidates the G-code export if a G-code template uses {plate_name}.
+    void sync_plate_name_to_print();
+
     void init();
     bool valid_instance(int obj_id, int instance_id) const;
     void generate_print_polygon(ExPolygon &print_polygon);
@@ -234,6 +256,11 @@ private:
     void render_logo(bool bottom, bool render_cali = true);
     void render_logo_texture(GLTexture &logo_texture, GLModel &logo_buffer, bool bottom);
     void render_exclude_area(bool force_default_color);
+    void render_exclusion_volume_previews(bool force_default_color);
+    void render_exclusion_volume_intersections();
+    void update_exclusion_volume_preview_models();
+    std::string exclusion_volume_preview_cache_key(const std::vector<BedExcludeRegion> &regions) const;
+    double max_broad_phase_intersecting_object_height(const Polygons& regions) const;
     //void render_background_for_picking(const ColorRGBA render_color) const;
     void render_grid(bool bottom);
     void render_wrapping_detection_area(bool force_default_color);
@@ -254,6 +281,9 @@ private:
     int picking_id_component(int idx) const;
 
     void on_filament_map_mode_change();
+    // What a re-placed tower keeps clear of: each printable instance's convex hull, grown by its
+    // brim and the tower margin, in plate coordinates.
+    Polygons wipe_tower_obstacles(const DynamicPrintConfig &config) const;
 
 public:
     static constexpr unsigned int PLATE_NAME_HOVER_ID = 6;
@@ -457,14 +487,19 @@ public:
     // use_global_objects skips the containment test, which the CLI needs before objects are
     // assigned to plates - the layer height is then the project's thinnest, which over-reserves.
     WipeTowerFootprint estimate_wipe_tower_footprint(const DynamicPrintConfig & config, int plate_extruder_size = 0, bool use_global_objects = false) const;
-    arrangement::ArrangePolygon estimate_wipe_tower_polygon(const DynamicPrintConfig & config, int plate_index, Vec3d& wt_pos, Vec3d& wt_size, int plate_extruder_size = 0, bool use_global_objects = false) const;
+    // relocation: callers that store the returned position pass it, so a re-placed tower is
+    // moved clear of the plate's objects where there is room, and they are told it moved.
+    arrangement::ArrangePolygon estimate_wipe_tower_polygon(const DynamicPrintConfig & config, int plate_index, Vec3d& wt_pos, Vec3d& wt_size, int plate_extruder_size = 0, bool use_global_objects = false,
+                                                            WipeTowerRelocation *relocation = nullptr) const;
     bool check_objects_empty_and_gcode3mf(std::vector<int> &result) const;
     // get used filaments from config, 1 based idx
     // expand_mixed_slots = false keeps mixed filament slots as slots instead of their components.
     // Callers that mirror Print::validate need that form: validate counts the mixed slot itself,
     // so an expanded list makes the two disagree.
     std::vector<int> get_extruders(bool conside_custom_gcode = false, bool expand_mixed_slots = true) const;
-    std::vector<int> get_extruders(bool conside_custom_gcode, const DynamicPrintConfig& glb_config, const DynamicPrintConfig& project_config, bool expand_mixed_slots = true) const;
+    // reset_print_wide_ids = true resolves a print-wide filament id past the last slot as PresetBundle::full_config()
+    // does for the edited print preset, and false resolves it as the slicer does.
+    std::vector<int> get_extruders(bool conside_custom_gcode, const DynamicPrintConfig& glb_config, const DynamicPrintConfig& project_config, bool expand_mixed_slots = true, bool reset_print_wide_ids = false) const;
     std::vector<int> get_extruders_under_cli(bool conside_custom_gcode, DynamicPrintConfig& full_config, bool expand_mixed_slots = true) const;
     std::vector<int> get_extruders_without_support(bool conside_custom_gcode = false) const;
     // get used filaments from gcode result, 1 based idx
@@ -472,6 +507,16 @@ public:
     const std::vector<FilamentInfo>& get_slice_filaments_info() const { return slice_filaments_info; }
     int  get_physical_extruder_by_filament_id(const DynamicConfig& g_config, int idx) const;
     int  get_logical_extruder_by_filament_id(const DynamicConfig& g_config, int idx) const;
+    // Resolve the mapping policy used specifically by exclusion regions.
+    // Values are 1-based nozzle ids; 0 means automatic Bambu mapping has not
+    // produced a concrete plate-local assignment yet.
+    std::vector<int> get_effective_exclusion_filament_maps(const DynamicConfig &g_config, size_t filament_count,
+                                                           size_t extruder_count) const;
+    // 1-based filament id -> 0-based nozzle/exclusion-region id for the
+    // object's current plate mapping. Includes every filament referenced by
+    // any model volume (including painted facets).
+    std::map<int, size_t> get_object_filament_extruders(const ModelObject &object, const DynamicConfig &g_config,
+                                                        size_t extruder_count) const;
     bool check_filament_printable(const DynamicPrintConfig & config, wxString& error_message);
     bool check_tpu_printable_status(const DynamicPrintConfig & config, const std::vector<int> &tpu_filaments);
     bool check_mixture_of_pla_and_petg(const DynamicPrintConfig & config);
@@ -495,6 +540,8 @@ public:
 
     //check whether instance is outside the plate or not
     bool check_outside(int obj_id, int instance_id, BoundingBoxf3* bounding_box = nullptr);
+    void clear_exclusion_volume_intersections();
+    void invalidate_exclusion_volume_preview();
 
     //judge whether instance is intesected with plate or not
     bool intersect_instance(int obj_id, int instance_id, BoundingBoxf3* bounding_box = nullptr);
@@ -523,7 +570,7 @@ public:
     //whether it is empty
     bool empty() { return obj_to_instance_set.empty(); }
 
-    int printable_instance_size();
+    int printable_instance_size() const;
 
     //whether it is has printable instances
     bool has_printable_instances();
@@ -554,9 +601,12 @@ public:
     const BoundingBoxf3& get_bounding_box(bool extended = false) { return extended ? m_extended_bounding_box : m_bounding_box; }
     const BoundingBox get_bounding_box_crd();
     BoundingBoxf3 get_plate_box() {return get_build_volume();}
+    // The volume to place objects in. With use_share it is bounded by the area every extruder
+    // reaches, or by the whole plate when there is none.
     BoundingBoxf3 get_build_volume(bool use_share = false);
-    // Polygon counterpart of get_build_volume(true), in scaled world coordinates. The bounding box
-    // that one returns hides the corners a non-rectangular bed does not have.
+    // The area every extruder reaches, in scaled world coordinates: unlike the bounding box of
+    // get_build_volume(true) it keeps the corners a non-rectangular bed does not have, and it is
+    // empty when the extruder areas do not overlap.
     Polygon get_shared_printable_polygon() const;
 
     const std::vector<BoundingBoxf3>& get_exclude_areas() { return m_exclude_bounding_box; }
@@ -700,6 +750,8 @@ public:
 
         for (std::vector<std::pair<int, int>>::iterator it = instances_outside.begin(); it != instances_outside.end(); ++it)
             instance_outside_set.insert(std::pair(it->first, it->second));
+
+        invalidate_exclusion_volume_preview();
     }
     template<class Archive> void save(Archive& ar) const {
         std::vector<std::pair<int, int>>	objects_and_instances;
@@ -729,6 +781,8 @@ class PartPlateList : public ObjectBase
     PrinterTechnology  printer_technology;
 
     std::vector<PartPlate*> m_plate_list;
+    // Orca: custom G-codes of plates removed by undo / redo, restored if the plate comes back.
+    std::map<ObjectID, CustomGCode::Info> m_custom_gcodes_by_plate_id;
     std::map<int, PrintBase*> m_print_list;
     std::map<int, GCodeResult*> m_gcode_result_list;
     std::mutex m_plates_mutex;
@@ -880,6 +934,8 @@ public:
 
     // Pantheon: update plates after moving plate to the front
     void update_plates();
+    void invalidate_exclusion_volume_previews();
+    void render_exclusion_volume_intersections(const Transform3d &view_matrix, const Transform3d &projection_matrix);
 
     /*basic plate operations*/
     //create an empty plate and return its index
@@ -954,6 +1010,9 @@ public:
 
     //move the plate to position index
     int move_plate_to_index(int old_index, int new_index);
+    // Orca: custom G-codes are keyed by plate index; re-key them by plate ID after plates are reordered.
+    std::vector<ObjectID> get_plate_ids() const;
+    void remap_custom_gcodes(const std::vector<ObjectID>& plate_ids_before);
 
     //lock plate
     int lock_plate(int index, bool state);
@@ -996,7 +1055,8 @@ public:
     //preprocess an arrangement::ArrangePolygon, return true if it is in a locked plate
     bool preprocess_arrange_polygon(int obj_index, int instance_index, arrangement::ArrangePolygon& arrange_polygon, bool selected);
     bool preprocess_arrange_polygon_other_locked(int obj_index, int instance_index, arrangement::ArrangePolygon& arrange_polygon, bool selected);
-    bool preprocess_exclude_areas(arrangement::ArrangePolygons& unselected, bool enable_wrapping_detect, int num_plates = 16, float inflation = 0);
+    bool preprocess_exclude_areas(arrangement::ArrangePolygons &unselected, const DynamicPrintConfig &config,
+                                  bool enable_wrapping_detect, int num_plates = 16, float inflation = 0);
     bool preprocess_nonprefered_areas(arrangement::ArrangePolygons& regions, int num_plates = 1, float inflation=0);
 
     void postprocess_bed_index_for_selected(arrangement::ArrangePolygon& arrange_polygon);

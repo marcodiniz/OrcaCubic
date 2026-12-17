@@ -5,9 +5,11 @@
 #include <slic3r/GUI/DeviceCore/DevManager.h>
 #include <slic3r/GUI/DeviceManager.hpp>
 #include <libslic3r/AppConfig.hpp>
+#include "catch2/catch_message.hpp"
 #include "slic3r/Utils/IPrinterAgent.hpp"
 #include "slic3r/Utils/CloudProvider.hpp"
 #include <slic3r/Utils/NetworkAgent.hpp>
+#include <slic3r/Utils/NetworkAgentFactory.hpp>
 #include <slic3r/Utils/OrcaCloudServiceAgent.hpp>
 #include <slic3r/Utils/OrcaPrinterAgent.hpp>
 
@@ -63,8 +65,22 @@ public:
         return send_message(std::move(dev_id), std::move(json_str), qos, flag);
     }
 
+    int connect_printer(const PrinterConnectionParams& params) override
+    {
+        connected_ca_file = params.ca_file;
+        return 0;
+    }
+
+    int set_user_selected_machine(std::string dev_id) override
+    {
+        ++selections;
+        return OrcaPrinterAgent::set_user_selected_machine(std::move(dev_id));
+    }
+
     std::string published_device;
     json published_message;
+    std::string connected_ca_file;
+    int selections{0};
 
 private:
     AgentInfo m_info;
@@ -178,6 +194,268 @@ TEST_CASE("Device manager filters and rehomes devices by printer-agent ownership
     CHECK(manager.get_my_machine_list("integration-agent-b").count(machine.dev_id) == 1);
 }
 
+TEST_CASE("A non-Bambu device without a model is not given Bambu's C11 model", "[DeviceManager][integration]")
+{
+    const std::string agent_id = GENERATE(std::string(MOONRAKER_PRINTER_AGENT_ID),
+                                          std::string(QIDI_PRINTER_AGENT_ID),
+                                          std::string(SNAPMAKER_PRINTER_AGENT_ID),
+                                          std::string(CREALITYPRINT_PRINTER_AGENT_ID),
+                                          std::string("integration-agent"));
+    CAPTURE(agent_id);
+
+    ScopedAppConfig app_config;
+    auto agent = std::make_shared<TestPrinterAgent>(agent_id);
+    NetworkAgent network(nullptr, agent);
+    DeviceManager manager(&network, false, &app_config.config);
+
+    BBLocalMachine machine;
+    machine.dev_id   = "moonraker-device";
+    machine.dev_name = "Moonraker printer";
+    machine.dev_ip   = "192.0.2.20";
+
+    MachineObject* object = manager.insert_local_device(machine, "lan", "free", "", "access-code");
+    REQUIRE(object != nullptr);
+    CHECK(object->printer_agent_id == agent_id);
+    CHECK(object->printer_type.empty());
+}
+
+TEST_CASE("A Bambu device without a model still gets the C11 fallback", "[DeviceManager][integration]")
+{
+    ScopedAppConfig app_config;
+    auto agent = std::make_shared<TestPrinterAgent>(BBL_PRINTER_AGENT_ID);
+    NetworkAgent network(nullptr, agent);
+    DeviceManager manager(&network, false, &app_config.config);
+
+    BBLocalMachine machine;
+    machine.dev_id   = "bambu-device";
+    machine.dev_name = "Bambu printer";
+    machine.dev_ip   = "192.0.2.21";
+
+    MachineObject* object = manager.insert_local_device(machine, "lan", "free", "", "access-code");
+    REQUIRE(object != nullptr);
+    CHECK(object->printer_type == "C11");
+}
+
+TEST_CASE("A known model survives a non-Bambu rebind that does not name one", "[DeviceManager][integration]")
+{
+    const std::string agent_id = GENERATE(std::string(MOONRAKER_PRINTER_AGENT_ID),
+                                          std::string(QIDI_PRINTER_AGENT_ID),
+                                          std::string(SNAPMAKER_PRINTER_AGENT_ID),
+                                          std::string(CREALITYPRINT_PRINTER_AGENT_ID),
+                                          std::string("integration-agent"));
+    CAPTURE(agent_id);
+
+    ScopedAppConfig app_config;
+    auto agent = std::make_shared<TestPrinterAgent>(agent_id);
+    NetworkAgent network(nullptr, agent);
+    DeviceManager manager(&network, false, &app_config.config);
+
+    BBLocalMachine machine;
+    machine.dev_id       = "known-model-device";
+    machine.dev_name     = "Known model printer";
+    machine.dev_ip       = "192.0.2.22";
+    machine.printer_type = "test_model";
+
+    MachineObject* object = manager.insert_local_device(machine, "lan", "free", "", "access-code");
+    REQUIRE(object != nullptr);
+    REQUIRE(object->printer_type == "test_model");
+
+    machine.printer_type.clear();
+    REQUIRE(manager.insert_local_device(machine, "lan", "free", "", "access-code") == object);
+    CHECK(object->printer_type == "test_model");
+}
+
+TEST_CASE("A Bambu rebind without a model keeps the C11 fallback", "[DeviceManager][integration]")
+{
+    ScopedAppConfig app_config;
+    auto agent = std::make_shared<TestPrinterAgent>(BBL_PRINTER_AGENT_ID);
+    NetworkAgent network(nullptr, agent);
+    DeviceManager manager(&network, false, &app_config.config);
+
+    BBLocalMachine machine;
+    machine.dev_id       = "known-model-device";
+    machine.dev_name     = "Known model printer";
+    machine.dev_ip       = "192.0.2.22";
+    machine.printer_type = "BL-P001";
+
+    MachineObject* object = manager.insert_local_device(machine, "lan", "free", "", "access-code");
+    REQUIRE(object != nullptr);
+    REQUIRE(object->printer_type == "BL-P001");
+
+    machine.printer_type.clear();
+    REQUIRE(manager.insert_local_device(machine, "lan", "free", "", "access-code") == object);
+    CHECK(object->printer_type == "C11");
+}
+
+TEST_CASE("Device manager remembers the last selected machine per printer agent", "[DeviceManager][integration]")
+{
+    ScopedAppConfig app_config;
+    auto agent_a = std::make_shared<TestPrinterAgent>("integration-agent-a");
+    auto agent_b = std::make_shared<TestPrinterAgent>("integration-agent-b");
+    NetworkAgent network(nullptr, agent_a);
+    DeviceManager manager(&network, false, &app_config.config);
+
+    manager.record_user_last_machine("machine-of-a");
+    network.set_printer_agent(agent_b);
+    manager.record_user_last_machine("machine-of-b");
+
+    network.set_printer_agent(agent_a);
+    CHECK(manager.get_user_last_machine() == "machine-of-a");
+    network.set_printer_agent(agent_b);
+    CHECK(manager.get_user_last_machine() == "machine-of-b");
+
+    network.set_printer_agent(nullptr);
+    manager.record_user_last_machine("machine-without-agent");
+    CHECK(app_config.config.get_section("last_selected_machine").size() == 2);
+
+    // A forget leaves no entry behind, an empty one included.
+    network.set_printer_agent(agent_b);
+    manager.record_user_last_machine("");
+    CHECK(app_config.config.get_section("last_selected_machine").count("integration-agent-b") == 0);
+    app_config.config.set("last_selected_machine", "integration-agent-b", "");
+    manager.record_user_last_machine("");
+    CHECK(app_config.config.get_section("last_selected_machine").count("integration-agent-b") == 0);
+    network.set_printer_agent(agent_a);
+    CHECK(manager.get_user_last_machine() == "machine-of-a");
+}
+
+TEST_CASE("Device manager reads the pre-per-agent last machine for Bambu printers until it records one", "[DeviceManager][integration]")
+{
+    ScopedAppConfig app_config;
+    app_config.config.set("user_last_selected_machine", "legacy-machine");
+    auto other = std::make_shared<TestPrinterAgent>("integration-agent");
+    NetworkAgent network(nullptr, other);
+    DeviceManager manager(&network, false, &app_config.config);
+
+    CHECK(manager.get_user_last_machine() != "legacy-machine");
+    network.set_printer_agent(std::make_shared<TestPrinterAgent>(BBL_PRINTER_AGENT_ID));
+    CHECK(manager.get_user_last_machine() == "legacy-machine");
+
+    // A forget is a record too: the legacy machine must not come back after it.
+    manager.record_user_last_machine("");
+    CHECK_FALSE(app_config.config.has("user_last_selected_machine"));
+    CHECK(manager.get_user_last_machine() != "legacy-machine");
+}
+
+TEST_CASE("Device manager keeps a pending last-machine restore until a cloud list is accepted", "[DeviceManager][integration]")
+{
+    ScopedAppConfig app_config;
+    NetworkAgent network(nullptr, std::make_shared<TestPrinterAgent>("integration-agent"));
+    network.set_printer_agent(std::make_shared<TestPrinterAgent>("integration-agent"));
+    DeviceManager manager(&network, false, &app_config.config);
+    // Remembered but in no list yet, as a cloud printer is until the account's list arrives.
+    manager.record_user_last_machine("remembered-cloud-machine");
+
+    manager.restore_last_machine();
+    REQUIRE(manager.has_pending_last_machine_restore());
+
+    const std::uint64_t generation = network.get_user_machine_list_generation();
+    manager.parse_user_print_info(machine_list_response(ORCA_CLOUD_PROVIDER, "integration-agent", generation + 1, "Superseded"));
+    CHECK(manager.has_pending_last_machine_restore());
+    // Responses that leave the list as it is, with no device list or one that can't be read, don't settle it either.
+    manager.parse_user_print_info("{}");
+    manager.parse_user_print_info(R"({"devices":null})");
+    manager.parse_user_print_info(R"({"devices":"not a list"})");
+    CHECK(manager.has_pending_last_machine_restore());
+
+    // Parsed directly, as the Device tab's printer list and the print dialogs do.
+    manager.parse_user_print_info(machine_list_response(ORCA_CLOUD_PROVIDER, "integration-agent", generation, "Accepted"));
+    CHECK(manager.get_user_machinelist().count("integration-device") == 1);
+    CHECK_FALSE(manager.has_pending_last_machine_restore());
+}
+
+TEST_CASE("Logging out cancels a pending last-machine restore", "[DeviceManager][integration]")
+{
+    ScopedAppConfig app_config;
+    NetworkAgent network(nullptr, std::make_shared<TestPrinterAgent>("integration-agent"));
+    network.set_printer_agent(std::make_shared<TestPrinterAgent>("integration-agent"));
+    DeviceManager manager(&network, false, &app_config.config);
+    manager.record_user_last_machine("remembered-cloud-machine");
+
+    manager.restore_last_machine();
+    REQUIRE(manager.has_pending_last_machine_restore());
+    manager.clean_user_info(true);
+    CHECK_FALSE(manager.has_pending_last_machine_restore());
+}
+
+TEST_CASE("A cloud server connection selects a cloud printer again but leaves a LAN printer alone", "[DeviceManager][integration]")
+{
+    ScopedAppConfig app_config;
+    auto agent = std::make_shared<TestPrinterAgent>("integration-agent");
+    NetworkAgent network(nullptr, agent);
+    network.set_printer_agent(agent);
+    DeviceManager manager(&network, false, &app_config.config);
+
+    BBLocalMachine machine;
+    machine.dev_id       = "integration-lan-device";
+    machine.dev_name     = "Integration LAN device";
+    machine.dev_ip       = "192.0.2.10";
+    machine.printer_type = "C11";
+    REQUIRE(manager.insert_local_device(machine, "lan", "free", "", "access-code") != nullptr);
+    manager.parse_user_print_info(machine_list_response(ORCA_CLOUD_PROVIDER, "integration-agent",
+                                                        network.get_user_machine_list_generation(), "Cloud printer"));
+    REQUIRE(manager.get_user_machinelist().count("integration-device") == 1);
+
+    // The agent names the LAN printer once it is connected, as the Bambu network plugin does.
+    agent->set_user_selected_machine(machine.dev_id);
+    agent->selections = 0;
+    manager.reselect_cloud_machine();
+    CHECK(agent->selections == 0);
+
+    agent->set_user_selected_machine("integration-device");
+    agent->selections = 0;
+    manager.reselect_cloud_machine();
+    CHECK(agent->selections == 1);
+    CHECK(agent->get_user_selected_machine() == "integration-device");
+}
+
+TEST_CASE("A CA file stays with the agent that saved it when a device is rebound", "[DeviceManager][integration]")
+{
+    ScopedAppConfig app_config;
+    auto agent_a = std::make_shared<TestPrinterAgent>("integration-agent-a");
+    auto agent_b = std::make_shared<TestPrinterAgent>("integration-agent-b");
+    NetworkAgent network(nullptr, agent_a);
+    DeviceManager manager(&network, false, &app_config.config);
+
+    BBLocalMachine machine;
+    machine.dev_id       = "integration-lan-device";
+    machine.dev_name     = "Integration LAN device";
+    machine.dev_ip       = "192.0.2.10";
+    machine.printer_type = "C11";
+
+    MachineObject* object = manager.insert_local_device(machine, "lan", "free", "", "access-code");
+    REQUIRE(object != nullptr);
+    object->set_ca_file("agent-a-ca.crt");
+    CHECK(app_config.config.get_local_machines().at(machine.dev_id).ca_file == "agent-a-ca.crt");
+
+    // Rebinding under the same agent keeps the CA file.
+    manager.insert_local_device(machine, "lan", "free", "", "access-code");
+    CHECK(object->get_ca_file() == "agent-a-ca.crt");
+
+    network.set_printer_agent(agent_b);
+    manager.insert_local_device(machine, "lan", "free", "", "access-code");
+    CHECK(object->printer_agent_id == "integration-agent-b");
+    CHECK(object->get_ca_file().empty());
+    CHECK(app_config.config.get_local_machines().at(machine.dev_id).ca_file.empty());
+}
+
+TEST_CASE("A device saved without an agent id connects with the CA file of the agent that connects it", "[DeviceManager][integration]")
+{
+    ScopedAppConfig app_config;
+    const std::string agent_id = GENERATE(std::string(BBL_PRINTER_AGENT_ID), std::string("integration-agent"));
+    auto agent = std::make_shared<TestPrinterAgent>(agent_id);
+    NetworkAgent network(nullptr, agent);
+    DeviceManager manager(&network, false, &app_config.config);
+    MachineObject object(&manager, &network, "Test printer", "integration-device", "192.0.2.10");
+    object.set_access_code("access-code", false);
+    object.set_ca_file("device-ca.crt", false);
+    REQUIRE(object.printer_agent_id.empty());
+
+    REQUIRE(object.connect() == 0);
+    // Other agents take the CA from the printer preset, which this test has none of.
+    CHECK(agent->connected_ca_file == (agent_id == BBL_PRINTER_AGENT_ID ? "device-ca.crt" : ""));
+}
+
 TEST_CASE("AMS filament settings keep legacy single-color commands compatible", "[DeviceManager][AMSMaterialsSetting][integration]")
 {
     ScopedAppConfig app_config;
@@ -208,7 +486,7 @@ TEST_CASE("AMS filament settings preserve ordered gradient and multicolor RGBA c
     MachineObject object(&manager, &network, "Test printer", "integration-device", "192.0.2.10");
     object.dev_connection_type = GENERATE("lan", "cloud");
     const int color_type = GENERATE(0, 1);
-    const std::vector<std::string> colors{"FF000080", "0000FF40", "00FF00FF"};
+    const std::vector<std::string> colors{"FF000000", "0000FF40", "00FF00FF", "FF000000", "12345601", "FEDCBAFE", "ABCDEF80"};
 
     REQUIRE(object.command_ams_filament_settings(1, 2, "filament-id", "setting-id", colors.front(), "PLA", 190, 220,
                                                  colors, color_type) == 0);
@@ -235,4 +513,84 @@ TEST_CASE("AMS filament settings default a supplied single-color list to type tw
     const json& payload = agent->published_message.at("print");
     CHECK(payload.at("cols").get<std::vector<std::string>>() == colors);
     CHECK(payload.at("ctype") == 2);
+}
+
+TEST_CASE("Selecting a preset migrates only the saved name of the same printer model", "[DeviceManager][SavedModel][Regression]")
+{
+    auto [saved_model, owner, model_id, expected_model] = GENERATE(table<std::string, std::string, std::string, std::string>({
+        {"Target model", "moonraker", "target-model", "target-model"},
+        {"saved-model", "moonraker", "target-model", "saved-model"},
+        {"Other model", "moonraker", "target-model", "Other model"},
+        {"target-model", "moonraker", "target-model", "target-model"},
+        {"", "moonraker", "target-model", ""},
+        {"Target model", "moonraker", "", "Target model"},
+        {"Target model", "other-agent", "target-model", "Target model"},
+    }));
+    CAPTURE(saved_model, owner, model_id);
+
+    AppConfig config;
+    DeviceManager manager(nullptr, false, &config);
+    MachineObject machine(nullptr, nullptr, "Saved printer", "192.0.2.10:7125", "192.0.2.10:7125");
+    machine.printer_agent_id = owner;
+    machine.printer_type = saved_model;
+    machine.dev_connection_type = "lan";
+    machine.bind_state = "free";
+    machine.set_access_code("fixture-key", false);
+    DeviceManager::update_local_machine(machine, &config);
+    REQUIRE(config.get_local_machines().at(machine.get_dev_id()).printer_type == saved_model);
+
+    manager.migrate_local_machine_model(machine, "moonraker", "Target model", model_id);
+
+    CHECK(machine.printer_type == expected_model);
+    const auto& saved = config.get_local_machines().at(machine.get_dev_id());
+    CHECK(saved.printer_type == expected_model);
+    CHECK(saved.printer_agent_id == owner);
+}
+
+TEST_CASE("A print host reuses another dev_id's entry for its address only from the active agent", "[DeviceManager][integration]")
+{
+    ScopedAppConfig app_config;
+    auto agent_a = std::make_shared<TestPrinterAgent>("integration-agent-a");
+    NetworkAgent network(nullptr, agent_a);
+    DeviceManager manager(&network, false, &app_config.config);
+
+    // Bound from the Device tab: saved under the printer's own id, not its address.
+    BBLocalMachine machine;
+    machine.dev_id   = "integration-serial";
+    machine.dev_name = "Integration printer";
+    machine.dev_ip   = "192.0.2.10";
+    REQUIRE(manager.insert_local_device(machine, "lan", "free", "", "access-code") != nullptr);
+
+    std::string dev_id = "192.0.2.10";
+    CHECK(manager.find_local_machine_for_host("integration-agent-b", dev_id) == nullptr);
+    CHECK(dev_id == "192.0.2.10");
+
+    MachineObject* found = manager.find_local_machine_for_host("integration-agent-a", dev_id);
+    REQUIRE(found != nullptr);
+    CHECK(found->get_dev_id() == "integration-serial");
+    CHECK(dev_id == "integration-serial");
+
+    // An entry saved under dev_id itself is found for any agent.
+    dev_id = "integration-serial";
+    CHECK(manager.find_local_machine_for_host("integration-agent-b", dev_id) == found);
+}
+
+TEST_CASE("Only an unbound or another preset's LAN entry moves to the active printer agent", "[DeviceManager]")
+{
+    auto [owner, dev_id, connection, expected] = GENERATE(table<std::string, std::string, std::string, bool>({
+        {"moonraker", "192.0.2.10", "lan", true},
+        {"orca", "192.0.2.10", "lan", true},
+        {"orca", "integration-serial", "lan", true},
+        {"snapmaker", "192.0.2.10", "lan", false},
+        {"bbl", "192.0.2.10", "lan", false},
+        {"moonraker", "integration-serial", "lan", false},
+        {"moonraker", "192.0.2.10", "cloud", false},
+    }));
+    CAPTURE(owner, dev_id, connection);
+
+    MachineObject machine(nullptr, nullptr, "Saved printer", dev_id, "192.0.2.10");
+    machine.printer_agent_id    = owner;
+    machine.dev_connection_type = connection;
+
+    CHECK(DeviceManager::local_machine_needs_rebind(machine, "snapmaker") == expected);
 }

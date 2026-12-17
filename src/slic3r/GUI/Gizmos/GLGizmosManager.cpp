@@ -49,7 +49,6 @@
 #include <wx/colour.h>
 #include <wx/event.h>
 #include <optional>
-#include "libslic3r/AppConfig.hpp"
 
 #include "libslic3r/Model.hpp"
 
@@ -732,16 +731,18 @@ bool GLGizmosManager::on_mouse_wheel(const wxMouseEvent &evt)
 {
     bool processed = false;
 
-    if (/*m_current == SlaSupports || m_current == Hollow ||*/ m_current == FdmSupports || m_current == Seam || m_current == MmSegmentation || m_current == FuzzySkin || m_current == BrimEars) {
+    // Orca: only a vertical wheel event with a direction is a step. A macOS trackpad also sends horizontal
+    // events, and events with a rotation of 0 (see ImGuiWrapper::update_mouse_data()).
+    if (evt.GetWheelAxis() != wxMOUSE_WHEEL_VERTICAL || evt.GetWheelRotation() == 0)
+        return false;
+
+    if (/*m_current == SlaSupports || m_current == Hollow ||*/ m_current == FdmSupports || m_current == Seam || m_current == MmSegmentation || m_current == FuzzySkin ||
+        m_current == TextureDisplacement || m_current == BrimEars) {
         float rot = (float)evt.GetWheelRotation() / (float)evt.GetWheelDelta();
-        if (gizmo_event((rot > 0.f ? SLAGizmoEventType::MouseWheelUp : SLAGizmoEventType::MouseWheelDown), Vec2d::Zero(), evt.ShiftDown(), evt.AltDown()
-            // BBS
-#ifdef __WXOSX_MAC__
-            , evt.RawControlDown()
-#else
-            , evt.ControlDown()
-#endif
-            ))
+        // Orca: on macOS take both Cmd, which the shortcut tooltips name, and Control, which was the only
+        // key taken before. Elsewhere both are the Ctrl key.
+        const bool control_down = evt.CmdDown() || evt.RawControlDown();
+        if (gizmo_event((rot > 0.f ? SLAGizmoEventType::MouseWheelUp : SLAGizmoEventType::MouseWheelDown), Vec2d::Zero(), evt.ShiftDown(), evt.AltDown(), control_down))
             processed = true;
     }
 
@@ -1484,11 +1485,6 @@ bool GLGizmosManager::activate_gizmo(EType type)
 
     if (type == Undefined) {
         // it is deactivation of gizmo
-        if (m_restore_realistic_view_after_paint && wxGetApp().app_config != nullptr) {
-            wxGetApp().app_config->set_bool(SETTING_OPENGL_REALISTIC_MODE, true);
-            wxGetApp().app_config->save();
-            m_restore_realistic_view_after_paint = false;
-        }
         m_current = Undefined;
         return true;
     }
@@ -1496,16 +1492,6 @@ bool GLGizmosManager::activate_gizmo(EType type)
     // set up new gizmo
     GLGizmoBase& new_gizmo = *m_gizmos[type];
     if (!new_gizmo.is_activable()) return false;
-
-    if (type == Seam || type == FdmSupports || type == FuzzySkin) {
-        if (wxGetApp().app_config != nullptr && wxGetApp().app_config->get_bool(SETTING_OPENGL_REALISTIC_MODE)) {
-            m_restore_realistic_view_after_paint = true;
-            wxGetApp().app_config->set_bool(SETTING_OPENGL_REALISTIC_MODE, false);
-            wxGetApp().app_config->save();
-        }
-    } else {
-        m_restore_realistic_view_after_paint = false;
-    }
 
     if (!m_serializing && new_gizmo.wants_enter_leave_snapshots())
         Plater::TakeSnapshot snapshot(wxGetApp().plater(),

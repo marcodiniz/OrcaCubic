@@ -1153,6 +1153,8 @@ public:
     bool is_fdm_support_painted() const { return !this->supported_facets.empty(); }
     bool is_seam_painted() const { return !this->seam_facets.empty(); }
     bool is_mm_painted() const { return !this->mmu_segmentation_facets.empty(); }
+    // Whether multi-material painting covers every facet.
+    bool is_mm_painted_everywhere() const;
     bool is_fuzzy_skin_painted() const { return !this->fuzzy_skin_facets.empty(); }
     bool is_texture_displacement_painted() const { return !this->texture_displacement_facets_all_empty(); }
     bool is_any_painted() const {
@@ -1519,6 +1521,8 @@ public:
     double get_auto_brim_width() const;
     // BBS
     Polygon convex_hull_2d();
+    bool intersects_bed_exclude_region(const BedExcludeRegion &region, indexed_triangle_set *intersection_mesh = nullptr) const;
+    bool intersects_bed_exclude_regions(const std::vector<BedExcludeRegion> &regions, indexed_triangle_set *intersection_mesh = nullptr) const;
     void invalidate_convex_hull_2d();
 
     // Getting the input polygon for arrange

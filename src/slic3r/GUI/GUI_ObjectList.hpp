@@ -58,6 +58,11 @@ struct ObjectVolumeID {
 
 typedef Event<ObjectVolumeID> ObjectSettingEvent;
 
+enum class ObjectOrder { Name, Filament, Height, Size };
+
+// Stable sort by natural name order, filament, top Z, or bounding box volume of the first instance.
+void sort_objects(std::vector<ModelObject*>& objects, ObjectOrder order, bool descending = false);
+
 class PartPlate;
 
 wxDECLARE_EVENT(EVT_OBJ_LIST_OBJECT_SELECT, SimpleEvent);
@@ -198,6 +203,10 @@ private:
 
     wxDataViewItem m_last_selected_item {nullptr};
 
+    // The cell the tooltip was last set for: moving to another cell with the same text sets it again, so it follows the pointer.
+    wxDataViewItem          m_tooltip_item {nullptr};
+    const wxDataViewColumn* m_tooltip_col {nullptr};
+
 #ifdef __WXMSW__
     // Workaround for entering the column editing mode on Windows. Simulate keyboard enter when another column of the active line is selected.
     int 	    m_last_selected_column = -1;
@@ -275,6 +284,7 @@ public:
     MeshErrorsInfo      get_mesh_errors_info(const int obj_idx, const int vol_idx = -1, wxString* sidebar_info = nullptr, int* non_manifold_edges = nullptr) const;
     MeshErrorsInfo      get_mesh_errors_info(wxString* sidebar_info = nullptr, int* non_manifold_edges = nullptr);
     void                set_tooltip_for_item(const wxPoint& pt);
+    wxString            get_tooltip_for_item(const wxPoint& pt, const wxDataViewItem& item, const wxDataViewColumn* col) const;
 
     void                selection_changed();
     void                show_context_menu(const bool evt_context_menu);
@@ -309,8 +319,9 @@ public:
     // ! ysFIXME - delete commented code after testing and rename "load_modifier" to something common
     //void                load_part(ModelObject& model_object, std::vector<ModelVolume*>& added_volumes, ModelVolumeType type, bool from_galery = false);
     void                load_modifier(const wxArrayString& input_files, ModelObject& model_object, std::vector<ModelVolume*>& added_volumes, ModelVolumeType type, bool from_galery = false);
-    void                load_generic_subobject(const std::string& type_name, const ModelVolumeType type);
-    void                load_shape_object(const std::string &type_name);
+    // interactive uses the size the user enters or saved as default; otherwise the shape gets its built-in default size.
+    void                load_generic_subobject(const std::string& type_name, const ModelVolumeType type, bool interactive = true);
+    void                load_shape_object(const std::string &type_name, bool interactive);
     void                load_mesh_object(const TriangleMesh &mesh, const wxString &name, bool center = true);
     // One object holding one part per mesh; the parts keep their placement relative to each other.
     void                load_mesh_object(const std::vector<std::pair<const TriangleMesh*, wxString>> &parts, const wxString &name, bool center = true);
@@ -363,6 +374,8 @@ public:
     // Add object's volumes to the list
     // Return selected items, if add_to_selection is defined
     wxDataViewItemArray add_volumes_to_object_in_list(size_t obj_idx, std::function<bool(const ModelVolume *)> add_to_selection = nullptr);
+    // Close an open cell editor; call it before deleting the rows it may refer to.
+    void cancel_item_editing();
     // Delete object from the list
     void delete_object_from_list();
     void delete_object_from_list(const size_t obj_idx);
@@ -495,6 +508,8 @@ public:
     void on_plate_added(PartPlate* part_plate);
     void on_plate_deleted(int plate_index);
     void reload_all_plates(bool notify_partplate = false);
+    // Sorts the selected plate or every plate, which sets the print order; repeating a sort reverses it.
+    void order_objects(ObjectOrder order, bool all_plates);
     void on_plate_selected(int plate_index);
     void notify_instance_updated(int obj_idx);
     void object_config_options_changed(const ObjectVolumeID& ov_id);

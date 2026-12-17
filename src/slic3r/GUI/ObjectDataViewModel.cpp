@@ -993,12 +993,16 @@ wxDataViewItem ObjectDataViewModel::Delete(const wxDataViewItem &item)
 	wxDataViewItem parent(node_parent);
 
     if (node->m_type & itPlate) {
+        std::vector<ObjectDataViewModelNode*> children_to_reparent;
+        children_to_reparent.reserve(node->GetChildCount());
         for (auto child : node->GetChildren()) {
             assert((child->GetType() & itObject) != 0);
 
             if (child->m_plate_idx == node->m_plate_idx)
-                ReparentObject(m_plate_outside, child);
+                children_to_reparent.push_back(child);
         }
+        for (auto child : children_to_reparent)
+            ReparentObject(m_plate_outside, child);
 
         // FIX: should remove from children collection soon, or will conflict GetChildren
         m_plates.erase(std::remove(m_plates.begin(), m_plates.end(), node), m_plates.end());
@@ -1073,12 +1077,16 @@ wxDataViewItem ObjectDataViewModel::Delete(const wxDataViewItem &item)
         ObjectDataViewModelNode* last_instance_node = node_parent->GetNthChild(0);
         PrintIndicator last_instance_printable = last_instance_node->IsPrintable();
         node_parent->GetChildren().Remove(last_instance_node);
+        // Wrapped before the delete because GCC's -Wuse-after-free flags reading a freed pointer.
+        const wxDataViewItem last_instance_item(last_instance_node);
         delete last_instance_node;
-        ItemDeleted(parent, wxDataViewItem(last_instance_node));
+        ItemDeleted(parent, last_instance_item);
 
         ObjectDataViewModelNode* obj_node = node_parent->GetParent();
         obj_node->set_printable_icon(last_instance_printable);
         obj_node->GetChildren().Remove(node_parent);
+        // Wrapped before the delete because GCC's -Wuse-after-free flags reading a freed pointer.
+        const wxDataViewItem node_parent_item(node_parent);
         delete node_parent;
         ret_item = wxDataViewItem(obj_node);
 
@@ -1086,7 +1094,7 @@ wxDataViewItem ObjectDataViewModel::Delete(const wxDataViewItem &item)
         if (obj_node->GetChildCount() == 0)
             obj_node->m_container = false;
 #endif //__WXGTK__
-        ItemDeleted(ret_item, wxDataViewItem(node_parent));
+        ItemDeleted(ret_item, node_parent_item);
         return ret_item;
     }
 
@@ -1098,6 +1106,8 @@ wxDataViewItem ObjectDataViewModel::Delete(const wxDataViewItem &item)
     {
         ObjectDataViewModelNode* obj_node = node_parent->GetParent();
         obj_node->GetChildren().Remove(node_parent);
+        // Wrapped before the delete because GCC's -Wuse-after-free flags reading a freed pointer.
+        const wxDataViewItem node_parent_item(node_parent);
         delete node_parent;
         ret_item = wxDataViewItem(obj_node);
 
@@ -1105,7 +1115,7 @@ wxDataViewItem ObjectDataViewModel::Delete(const wxDataViewItem &item)
         if (obj_node->GetChildCount() == 0)
             obj_node->m_container = false;
 #endif //__WXGTK__
-        ItemDeleted(ret_item, wxDataViewItem(node_parent));
+        ItemDeleted(ret_item, node_parent_item);
         return ret_item;
     }
 

@@ -57,6 +57,7 @@
 #include <wx/msgdlg.h>
 
 #include "DeviceCore/DevManager.h"
+#include "slic3r/Utils/NetworkAgent.hpp"
 #include <wx/textctrl.h>
 
 namespace Slic3r { namespace GUI {

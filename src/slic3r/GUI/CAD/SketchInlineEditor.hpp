@@ -39,6 +39,10 @@ class SketchInlineEditor
 public:
     SketchInlineEditor() = default;
 
+    // Reads a typed value: a point or a comma as the decimal separator, whatever the locale, and
+    // nothing after the number but blanks. False if the text is not a number.
+    static bool parse_value(const char* text, double& out);
+
     // Open the field anchored at `canvas_px` (canvas DEVICE pixels, the coordinate space the
     // sketch tool works in), pre-filled with `value` and pre-selected. on_commit(parsed) fires
     // on Enter with a valid number; on_cancel() on Esc.
@@ -68,8 +72,8 @@ public:
     //   (nothing further)                             <- the canvas has nothing to redraw, so it stops
     //
     // This canvas repaints ON DEMAND. ImGui decides whether it wants the keyboard at the END of a
-    // frame, from the active item, and GLCanvas3D::on_char only calls render() when
-    // update_key_data() says ImGui wants it. No frames -> WantTextInput never turns on -> no
+    // frame, from the active item, and GLCanvas3D::on_char only calls render() when ImGui
+    // wants or claims the key. No frames -> WantTextInput never turns on -> no
     // render on a keystroke -> still no frames. The characters sit in ImGui's queue and the field
     // looks exactly as deaf as the window it replaced. One repaint per frame while it is open
     // breaks the circle.

@@ -1042,8 +1042,8 @@ bool CaliPASaveManualPanel::Show(bool show) {
                     default_name = recommend_name + "_" + default_name;
                 }
                 set_default_name(default_name);
-                m_k_val->GetTextCtrl()->SetLabel("");
-                m_n_val->GetTextCtrl()->SetLabel("");
+                m_k_val->GetTextCtrl()->ChangeValue("");
+                m_n_val->GetTextCtrl()->ChangeValue("");
             }
         }
         else {
@@ -1161,8 +1161,8 @@ bool CaliPASaveP1PPanel::get_result(float* out_k, float* out_n){
 
 bool CaliPASaveP1PPanel::Show(bool show) {
     if (show) {
-        m_k_val->GetTextCtrl()->SetLabel("");
-        m_n_val->GetTextCtrl()->SetLabel("");
+        m_k_val->GetTextCtrl()->ChangeValue("");
+        m_n_val->GetTextCtrl()->ChangeValue("");
     }
     return wxPanel::Show(show);
 }
@@ -1843,11 +1843,7 @@ void CalibrationFlowCoarseSavePage::on_cali_finished_job()
 void CalibrationFlowCoarseSavePage::on_cali_cancel_job()
 {
     BOOST_LOG_TRIVIAL(info) << "CalibrationWizard::print_job: enter canceled";
-    if (CalibUtils::print_worker) {
-        BOOST_LOG_TRIVIAL(info) << "calibration_print_job: canceled";
-        CalibUtils::print_worker->cancel_all();
-        CalibUtils::print_worker->wait_for_idle();
-    }
+    CalibUtils::stop_print_worker();
 
     m_sending_panel->reset();
     m_sending_panel->Show(false);

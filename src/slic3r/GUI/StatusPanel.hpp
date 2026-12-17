@@ -34,6 +34,7 @@
 #include <wx/image.h>
 #include <wx/scrolwin.h>
 #include <wx/simplebook.h>
+#include <wx/toplevel.h>
 #include <wx/sizer.h>
 #include <wx/gbsizer.h>
 #include <wx/string.h>
@@ -467,7 +468,7 @@ protected:
     wxStaticBitmap *m_bitmap_sdcard_img;
     wxStaticBitmap *m_bitmap_static_use_time;
     wxStaticBitmap *m_bitmap_static_use_weight;
-    // wxStaticBitmap* m_camera_switch_button;
+    wxStaticBitmap* m_camera_switch_button;
 
 
     wxMediaCtrl3 *  m_media_ctrl;
@@ -490,6 +491,10 @@ protected:
     Button *        m_button_clean;
     wxWebView *     m_custom_camera_view{nullptr};
     std::unique_ptr<WebMediaController> m_web_media_controller;
+    bool            m_custom_camera_applied{false};
+    bool            m_custom_camera_live{false};   // the custom source is loaded, not about:blank
+    wxWindow*       m_device_page{nullptr};        // its wxEVT_SHOW reports the Device tab shown or hidden
+    wxTopLevelWindow* m_top_window{nullptr};       // its wxEVT_ICONIZE reports the window minimized or restored
 
     wxSimplebook*   m_extruder_book;
     std::vector<ExtruderImage *> m_extruderImage;
@@ -640,11 +645,19 @@ public:
     void           show_ams_group(bool show = true);
     void show_filament_load_group(bool show = true);
     MediaPlayCtrl* get_media_play_ctrl() {return m_media_play_ctrl;};
+    void apply_custom_camera_source(const std::string& url);
+    void sync_custom_camera_source(const std::string& url);
 
     void jump_to_Rack();
 
 private:
     void on_ams_rack_switch(wxCommandEvent& event);
+    void show_custom_camera(const std::string& url);
+    void refresh_custom_camera_load();
+    void on_custom_camera_show_hide(wxShowEvent& event);
+    void on_custom_camera_iconize(wxIconizeEvent& event);
+    bool custom_camera_on_screen() const;
+    void on_camera_switch_toggled(wxMouseEvent& event);
 };
 
 
@@ -776,6 +789,7 @@ protected:
     void on_switch_vcamera(wxMouseEvent &event);
     void on_camera_enter(wxMouseEvent &event);
     void on_camera_leave(wxMouseEvent& event);
+    void on_camera_source_change(wxCommandEvent& event);
     void on_auto_leveling(wxCommandEvent &event);
     void on_xyz_abs(wxCommandEvent &event);
 
